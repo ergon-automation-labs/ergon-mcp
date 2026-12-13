@@ -14,7 +14,7 @@ defmodule BotArmyMcp.NATS.Consumer do
   require Logger
 
   alias BotArmyLibraryCore.NATS.Decoder
-  alias BotArmyLibraryRuntime.NATS.{Connection, Reply}
+  alias BotArmyLibraryRuntime.NATS.{Connection, Reply, Requirements}
   alias BotArmyLibraryRuntime.Tracing
   alias BotArmyLibraryRuntime.Registry
 
@@ -286,8 +286,22 @@ defmodule BotArmyMcp.NATS.Consumer do
     end
   end
 
+  # The one door on this bot that cannot answer without a field. The row is what the refusal
+  # and the advertised `required:` both come from, so they cannot drift.
+  @requires %{
+    "bot_army.mcp.tools.execute" => ["tool"],
+    "bot_army.mcp.tools.register" => []
+  }
+
+  @doc false
+  # Public so a test can read the refusal without a broker: `handle_tools_execute/2` publishes.
+  def refuse_missing(subject, params) do
+    required = Requirements.required(@requires, subject)
+    Requirements.refuse(subject, required, Requirements.missing(params, required))
+  end
+
   defp execute_tool(nil, _) do
-    Reply.error("missing tool name", :bad_request)
+    refuse_missing("bot_army.mcp.tools.execute", %{})
   end
 
   defp execute_tool("nats_server_info", _params) do
