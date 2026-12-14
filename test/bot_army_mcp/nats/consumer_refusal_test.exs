@@ -58,4 +58,34 @@ defmodule BotArmyMcp.NATS.ConsumerRefusalTest do
              }
     end
   end
+
+  describe "a tool that fails inside answers instead of vanishing" do
+    # `nats_server_info` called `Gnat.info/1`, which does not exist in gnat 1.14.1. Every
+    # call raised inside `handle_info/2`, so the consumer died and restarted and the caller
+    # was told nothing at all. Found 2026-12-14 in the bot's own log, not by a probe.
+    test "an unknown tool name is answered, and names the tool" do
+      body = "no_such_tool" |> Consumer.execute() |> Jason.decode!()
+
+      assert body["ok"] == false
+      assert body["code"] == "not_found"
+      assert body["error"] == "unknown tool: no_such_tool"
+    end
+
+    test "a tool whose downstream process is absent answers `tool_failed`, not silence" do
+      # `registry_list_bots` asks `Publisher`, which is not started in this test app: the
+      # call exits with `:noproc`. `rescue` alone would not catch that — the `catch` does.
+      body = Consumer.execute("registry_list_bots") |> Jason.decode!()
+
+      assert body["ok"] == false
+      assert body["code"] == "tool_failed"
+      assert body["error"] =~ "registry_list_bots"
+    end
+
+    test "a tool with no downstream at all still answers" do
+      body = Consumer.execute("nats_subject_reference") |> Jason.decode!()
+
+      assert body["ok"] == true
+      assert body["data"]["reference"] =~ "gtd.>"
+    end
+  end
 end
