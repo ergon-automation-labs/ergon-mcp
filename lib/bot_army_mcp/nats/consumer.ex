@@ -275,7 +275,7 @@ defmodule BotArmyMcp.NATS.Consumer do
         {:ok, payload} ->
           tool = Map.get(payload, "tool")
           params = Map.get(payload, "params", %{})
-          execute_tool(tool, params)
+          safe_execute(tool, params)
 
         {:error, reason} ->
           Reply.error("invalid payload: #{inspect(reason)}", :bad_request)
@@ -300,6 +300,28 @@ defmodule BotArmyMcp.NATS.Consumer do
     Requirements.refuse(subject, required, Requirements.missing(params, required))
   end
 
+  # A tool that raises must answer. The caller of this door sees only silence when the
+  # consumer dies, so "this tool failed inside the bot" is the one thing that makes the
+  # failure distinguishable from being ignored.
+  defp safe_execute(tool, params) do
+    execute_tool(tool, params)
+  rescue
+    exception ->
+      Reply.error(
+        "tool #{inspect(tool)} failed inside the bot: #{Exception.message(exception)}",
+        :tool_failed
+      )
+  catch
+    # A `GenServer.call` to a process that is not there EXITS the caller. `rescue` does not
+    # catch that, so a tool whose downstream is down would still take the consumer with it.
+    :exit, reason ->
+      Reply.error("tool #{inspect(tool)} exited: #{inspect(reason)}", :tool_failed)
+  end
+
+  @doc false
+  # The tool table, callable without a broker so a test can prove a broken tool answers.
+  def execute(tool, params \\ %{}), do: safe_execute(tool, params)
+
   defp execute_tool(nil, _) do
     refuse_missing("bot_army.mcp.tools.execute", %{})
   end
@@ -307,7 +329,10 @@ defmodule BotArmyMcp.NATS.Consumer do
   defp execute_tool("nats_server_info", _params) do
     case GenServer.call(Connection, :get_connection, 5_000) do
       {:ok, conn} ->
-        info = Gnat.info(conn)
+        # `Gnat.info/1` does not exist in gnat 1.14.1. Every call raised
+        # `UndefinedFunctionError` inside `handle_info/2`, which killed this consumer and
+        # restarted it — the caller saw silence, and the log named only the crash.
+        info = Gnat.server_info(conn)
 
         Reply.ok(%{
           "connected" => true,
